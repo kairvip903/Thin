@@ -1,0 +1,236 @@
+local API_URL = "http://163.61.183.164:8081"
+local SERVER_SECRET = "change-me-server-secret"
+local REQUEST_SALT = "change-me-request-salt"
+local SCRIPT_NAME = "race"
+
+local DROP = 768
+local RENEW_MARGIN = 20000
+local HttpService = game:GetService("HttpService")
+
+local function findHttp()
+	return (syn and syn.request) or http_request or request or (http and http.request) or (fluxus and fluxus.request)
+end
+
+local httpReq = findHttp()
+local loadFn = loadstring
+
+local CHAR, HEX, UNHEX = {}, {}, {}
+for i = 0, 255 do
+	local h = string.format("%02x", i)
+	CHAR[i], HEX[i], UNHEX[h] = string.char(i), h, i
+end
+
+local K = {
+	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+}
+
+local W = table.create(64, 0)
+
+local function be32(x)
+	return string.char(bit32.rshift(x, 24), bit32.band(bit32.rshift(x, 16), 255), bit32.band(bit32.rshift(x, 8), 255), bit32.band(x, 255))
+end
+
+local function sha256(msg)
+	local len = #msg
+	local bits = len * 8
+	local lo = bits % 4294967296
+	local data = msg .. "\128" .. string.rep("\0", (55 - len) % 64) .. be32(math.floor(bits / 4294967296)) .. be32(lo)
+	local h0, h1, h2, h3, h4, h5, h6, h7 = 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+
+	for pos = 1, #data, 64 do
+		for j = 1, 16 do
+			local p = pos + (j - 1) * 4
+			local a, b, c, d = string.byte(data, p, p + 3)
+			W[j] = a * 16777216 + b * 65536 + c * 256 + d
+		end
+		for j = 17, 64 do
+			local x, y = W[j - 15], W[j - 2]
+			W[j] = (
+				W[j - 16]
+				+ bit32.bxor(bit32.rrotate(x, 7), bit32.rrotate(x, 18), bit32.rshift(x, 3))
+				+ W[j - 7]
+				+ bit32.bxor(bit32.rrotate(y, 17), bit32.rrotate(y, 19), bit32.rshift(y, 10))
+			) % 4294967296
+		end
+
+		local a, b, c, d, e, f, g, h = h0, h1, h2, h3, h4, h5, h6, h7
+		for j = 1, 64 do
+			local t1 = h + bit32.bxor(bit32.rrotate(e, 6), bit32.rrotate(e, 11), bit32.rrotate(e, 25)) + bit32.bxor(bit32.band(e, f), bit32.band(bit32.bnot(e), g)) + K[j] + W[j]
+			local t2 = bit32.bxor(bit32.rrotate(a, 2), bit32.rrotate(a, 13), bit32.rrotate(a, 22)) + bit32.bxor(bit32.band(a, b), bit32.band(a, c), bit32.band(b, c))
+			h, g, f = g, f, e
+			e = (d + t1) % 4294967296
+			d, c, b = c, b, a
+			a = (t1 + t2) % 4294967296
+		end
+
+		h0, h1, h2, h3 = (h0 + a) % 4294967296, (h1 + b) % 4294967296, (h2 + c) % 4294967296, (h3 + d) % 4294967296
+		h4, h5, h6, h7 = (h4 + e) % 4294967296, (h5 + f) % 4294967296, (h6 + g) % 4294967296, (h7 + h) % 4294967296
+	end
+
+	return be32(h0) .. be32(h1) .. be32(h2) .. be32(h3) .. be32(h4) .. be32(h5) .. be32(h6) .. be32(h7)
+end
+
+local function hmac(key, msg)
+	if #key > 64 then key = sha256(key) end
+	key = key .. string.rep("\0", 64 - #key)
+	local ipad, opad = table.create(64, ""), table.create(64, "")
+	for i = 1, 64 do
+		local b = string.byte(key, i)
+		ipad[i] = CHAR[bit32.bxor(b, 0x36)]
+		opad[i] = CHAR[bit32.bxor(b, 0x5c)]
+	end
+	return sha256(table.concat(opad) .. sha256(table.concat(ipad) .. msg))
+end
+
+local function tohex(raw)
+	local n = #raw
+	local t = table.create(n, "")
+	for i = 1, n do t[i] = HEX[string.byte(raw, i)] end
+	return table.concat(t)
+end
+
+local function rc4Hex(key, hex)
+	local S = table.create(256, 0)
+	for i = 1, 256 do S[i] = i - 1 end
+	local klen = #key
+	local kb = { string.byte(key, 1, klen) }
+	local j = 0
+	for i = 1, 256 do
+		local si = S[i]
+		j = (j + si + kb[(i - 1) % klen + 1]) % 256
+		S[i] = S[j + 1]
+		S[j + 1] = si
+	end
+	local i, j2 = 0, 0
+	for _ = 1, DROP do
+		i = (i + 1) % 256
+		local si = S[i + 1]
+		j2 = (j2 + si) % 256
+		S[i + 1] = S[j2 + 1]
+		S[j2 + 1] = si
+	end
+	local out, n = {}, 0
+	for pair in string.gmatch(hex, "%x%x") do
+		i = (i + 1) % 256
+		local si = S[i + 1]
+		j2 = (j2 + si) % 256
+		local sj = S[j2 + 1]
+		S[i + 1] = sj
+		S[j2 + 1] = si
+		n = n + 1
+		out[n] = CHAR[bit32.bxor(UNHEX[pair], S[(si + sj) % 256 + 1])]
+	end
+	return table.concat(out)
+end
+
+local TEXT = { ["Content-Type"] = "text/plain" }
+
+local function post(path, headers, body)
+	local ok, res = pcall(httpReq, { Url = API_URL .. path, Method = "POST", Headers = headers, Body = body })
+	if not ok or type(res) ~= "table" then return nil, 0 end
+	return res.Body or res.body, res.StatusCode or res.status_code
+end
+
+local function resolveKey()
+	local env = (getgenv and getgenv()) or _G
+	local k = tostring(env.LH_Key or env.script_key or ""):gsub("%s", "")
+	if k == "" and isfile and pcall(isfile, "LuciousHub/key.txt") and isfile("LuciousHub/key.txt") then
+		k = readfile("LuciousHub/key.txt"):gsub("%s", "")
+	end
+	return k
+end
+
+local function resolveHwid()
+	local ok, id = pcall(function()
+		return (gethwid and gethwid()) or game:GetService("RbxAnalyticsService"):GetClientId()
+	end)
+	if ok and type(id) == "string" then
+		id = string.sub(string.gsub(id, "[^%w_.:-]", ""), 1, 128)
+		if id ~= "" then return id end
+	end
+end
+
+local key = resolveKey()
+local hwid = resolveHwid()
+if key == "" or not hwid or not httpReq or not loadFn then
+	warn("[Thin] Thieu key/hwid/http/loadstring")
+	return
+end
+
+local session
+local offset, lastTs = 0, 0
+local function clockMs() return DateTime.now().UnixTimestampMillis end
+local function stamp()
+	local ts = clockMs() + offset
+	if ts <= lastTs then ts = lastTs + 1 end
+	lastTs = ts
+	return string.format("%d", ts)
+end
+
+local function open(token, ts, payload)
+	if type(payload) ~= "string" or #payload < 17 then return nil end
+	local data = string.sub(payload, 17)
+	if string.sub(payload, 1, 16) ~= string.sub(tohex(hmac(sha256("mac" .. token .. ts), data)), 1, 16) then return nil end
+	return rc4Hex(sha256("enc" .. token .. ts), data)
+end
+
+local function handshake()
+	local nonce = string.gsub(HttpService:GenerateGUID(false), "-", "")
+	local sentAt = clockMs()
+	local vBody, vStatus = post("/verify", TEXT, key .. "\n" .. hwid .. "\n" .. nonce)
+	local recvAt = clockMs()
+	if vStatus ~= 200 or type(vBody) ~= "string" then
+		warn("[Thin] /verify that bai, status:", tostring(vStatus), "body:", tostring(vBody))
+		return false
+	end
+	local token, expires, serverTime, sig = string.match(vBody, "^(%x+)\n(%d+)\n(%d+)\n(%x+)$")
+	if not token or sig ~= tohex(hmac(SERVER_SECRET, table.concat({ token, expires, serverTime, nonce, hwid }, "|"))) then
+		warn("[Thin] Sai chu ky /verify (kiem tra SERVER_SECRET)")
+		return false
+	end
+	offset = tonumber(serverTime) - math.floor((sentAt + recvAt) / 2)
+	session = { token = token, sid = string.sub(token, 1, 16), expires = tonumber(expires) }
+	return true
+end
+
+local function secureCall(path, body)
+	body = body or ""
+	for attempt = 1, 2 do
+		if not session or attempt == 2 or clockMs() + offset >= session.expires - RENEW_MARGIN then
+			if not handshake() then return nil end
+		end
+		local ts = stamp()
+		local res, st = post(path, {
+			["Content-Type"] = "text/plain",
+			["X-Sid"] = session.sid,
+			["X-Ts"] = ts,
+			["X-Hash"] = tohex(sha256(session.token .. ts .. body .. REQUEST_SALT)),
+		}, body)
+		if st == 200 then return open(session.token, ts, res) end
+		if st ~= 401 then
+			warn("[Thin] Goi", path, "loi status:", tostring(st), "body:", tostring(res))
+			return nil
+		end
+	end
+end
+
+if not handshake() then return end
+local source = secureCall("/stream", SCRIPT_NAME)
+if not source then
+	warn("[Thin] Giai ma hoac tai payload that bai")
+	return
+end
+local chunk, loadErr = loadFn(source)
+source = nil
+if type(chunk) == "function" then
+	return chunk(secureCall)
+else
+	warn("[Thin] Loi loadstring payload:", tostring(loadErr))
+end
